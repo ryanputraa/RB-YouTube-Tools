@@ -1,21 +1,10 @@
 import { join } from 'path'
 import { existsSync, readFileSync, writeFileSync } from 'fs'
 import { app } from 'electron'
-import type { JobResult } from '@shared/types'
+import type { HistoryEntry, JobResult } from '@shared/types'
 
-export interface HistoryEntry {
-  id: string
-  date: string          // ISO timestamp
-  videoTitle: string
-  videoId: string
-  thumbnailUrl: string
-  targetLang: string
-  blockCount: number
-  srtPath: string
-  vttPath: string
-  videoPath?: string
-  outputDir: string
-}
+// One definition, shared with the renderer (it had drifted: sourceLang and originalVttPath were missing here)
+export type { HistoryEntry }
 
 const MAX_HISTORY = 50
 
