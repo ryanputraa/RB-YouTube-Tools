@@ -2,7 +2,7 @@ import { contextBridge, ipcRenderer, IpcRendererEvent } from 'electron'
 import type { ElectronAPI, JobProgressEvent, AppSettings } from '@shared/types'
 
 const api: ElectronAPI = {
-  getFileServerPort: () => ipcRenderer.invoke('get-file-server-port'),
+  getFileServerInfo: () => ipcRenderer.invoke('get-file-server-info'),
 
   checkYtdlp: () => ipcRenderer.invoke('check-ytdlp'),
 

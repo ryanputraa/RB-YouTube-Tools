@@ -126,7 +126,7 @@ export interface HistoryEntry {
 }
 
 export interface ElectronAPI {
-  getFileServerPort: () => Promise<number>
+  getFileServerInfo: () => Promise<{ port: number; token: string }>
   getVideoInfo: (url: string) => Promise<VideoInfo | IpcError>
   startJob: (options: JobOptions) => Promise<{ jobId: string } | IpcError>
   checkYtdlp: () => Promise<YtdlpStatus>

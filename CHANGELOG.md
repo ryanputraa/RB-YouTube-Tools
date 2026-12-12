@@ -1,5 +1,10 @@
 # Changelog
 
+## [Unreleased]
+
+### Security
+- **Local file server locked down** — the video server on 127.0.0.1 used to answer any website open in your browser, serve any file on disk (cookies.txt included) with `Access-Control-Allow-Origin: *`, and proxy any URL. It now requires a random per-launch token, rejects requests whose Host isn't 127.0.0.1/localhost (blocks DNS rebinding), serves only .mp4/.webm/.mkv files, sends no CORS headers, and the unused `/proxy` route is removed.
+
 ## [0.3.0-alpha] - 2026-04-04
 
 ### New Features

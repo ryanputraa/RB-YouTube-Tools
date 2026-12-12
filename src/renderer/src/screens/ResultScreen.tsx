@@ -9,14 +9,14 @@ interface ResultScreenProps {
   onReset: () => void
 }
 
-function toFileServerUrl(filePath: string, port: number): string {
-  return `http://127.0.0.1:${port}/file?path=${encodeURIComponent(filePath)}`
+function toFileServerUrl(filePath: string, server: { port: number; token: string }): string {
+  return `http://127.0.0.1:${server.port}/file?token=${server.token}&path=${encodeURIComponent(filePath)}`
 }
 
 export default function ResultScreen({ result, onReset }: ResultScreenProps): JSX.Element {
   const [vttContent, setVttContent] = useState<string>('')
   const [originalVttContent, setOriginalVttContent] = useState<string>('')
-  const [fileServerPort, setFileServerPort] = useState<number>(0)
+  const [fileServer, setFileServer] = useState<{ port: number; token: string } | null>(null)
   const [videoPath, setVideoPath] = useState<string | undefined>(result.videoPath)
   const [activeTab, setActiveTab] = useState<'viewer' | 'captions'>(
     (result.videoPath || result.videoId) ? 'viewer' : 'captions'
@@ -26,7 +26,7 @@ export default function ResultScreen({ result, onReset }: ResultScreenProps): JS
   const canEmbed = !hasVideo && !!result.videoId
 
   useEffect(() => {
-    window.electronAPI.getFileServerPort().then(setFileServerPort)
+    window.electronAPI.getFileServerInfo().then(setFileServer)
     window.electronAPI.readFile(result.vttPath).then((res) => {
       if (!('error' in res)) setVttContent(res.content)
     })
@@ -93,9 +93,9 @@ export default function ResultScreen({ result, onReset }: ResultScreenProps): JS
 
       {/* Content */}
       <div className="flex-1 overflow-hidden">
-        {activeTab === 'viewer' && hasVideo && fileServerPort ? (
+        {activeTab === 'viewer' && hasVideo && fileServer?.port ? (
           <VideoPlayer
-            videoUrl={toFileServerUrl(videoPath!, fileServerPort)}
+            videoUrl={toFileServerUrl(videoPath!, fileServer!)}
             vttContent={vttContent}
             originalVttContent={originalVttContent}
           />
