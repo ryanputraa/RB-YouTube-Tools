@@ -36,6 +36,7 @@ export default function SetupScreen({ onComplete }: SetupScreenProps): JSX.Eleme
       const t = setTimeout(() => onComplete(), 600)
       return () => clearTimeout(t)
     }
+    return undefined
   }, [ytdlp.status, ffmpeg.status])
 
   const downloadYtdlp = async () => {
