@@ -3,7 +3,7 @@ import { readFile as fsReadFile, writeFile, rm } from 'fs/promises'
 import { existsSync, mkdirSync, readdirSync, statSync } from 'fs'
 import { join } from 'path'
 import { tmpdir } from 'os'
-import { getFileServerPort } from './services/fileServer'
+import { getFileServerInfo } from './services/fileServer'
 import {
   resolveBinary,
   getVideoInfo,
@@ -22,8 +22,8 @@ import { loadSettings, saveSettings } from './services/settings'
 import type { JobOptions, JobProgressEvent, JobResult, YtdlpStatus, IpcError, AppSettings } from '@shared/types'
 
 export function registerAllIpcHandlers(): void {
-  // ── get-file-server-port ─────────────────────────────────────────────────────
-  ipcMain.handle('get-file-server-port', () => getFileServerPort())
+  // ── get-file-server-info ─────────────────────────────────────────────────────
+  ipcMain.handle('get-file-server-info', () => getFileServerInfo())
 
   // ── get-default-output-dir ───────────────────────────────────────────────────
   ipcMain.handle('get-default-output-dir', (): string => {

@@ -1,19 +1,32 @@
-import { createServer, IncomingMessage, ServerResponse, Server, request as httpRequest } from 'http'
-import { request as httpsRequest } from 'https'
-import { createReadStream, statSync, existsSync } from 'fs'
-import { extname } from 'path'
+import { createServer, IncomingMessage, ServerResponse, Server } from 'http'
+import { createReadStream, statSync } from 'fs'
+import { extname, isAbsolute } from 'path'
+import { randomBytes, timingSafeEqual } from 'crypto'
 
+// Serves downloaded videos and caption files to the app's own <video> element.
+//
+// The server only listens on 127.0.0.1, but any web page open in a browser on
+// this machine can still send requests to it. So every request must carry a
+// random token that only the app knows, the Host header must be our own
+// address (blocks DNS rebinding), only video files are served,
+// and no CORS headers are sent, so other origins can't read the responses.
+
+// Only video files: captions reach the renderer over IPC, and text files are
+// left out on purpose because a cookies.txt export must never be served.
 const MIME_TYPES: Record<string, string> = {
   '.mp4': 'video/mp4',
   '.webm': 'video/webm',
-  '.mkv': 'video/x-matroska',
-  '.vtt': 'text/vtt',
-  '.srt': 'text/plain',
-  '.txt': 'text/plain'
+  '.mkv': 'video/x-matroska'
+}
+
+export interface FileServerInfo {
+  port: number
+  token: string
 }
 
 let server: Server | null = null
 let serverPort = 0
+let serverToken = ''
 
 export function startFileServer(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -22,6 +35,7 @@ export function startFileServer(): Promise<number> {
       return
     }
 
+    serverToken = randomBytes(32).toString('hex')
     server = createServer(handleRequest)
 
     server.listen(0, '127.0.0.1', () => {
@@ -34,86 +48,96 @@ export function startFileServer(): Promise<number> {
   })
 }
 
-export function getFileServerPort(): number {
-  return serverPort
+export function getFileServerInfo(): FileServerInfo {
+  return { port: serverPort, token: serverToken }
 }
 
 export function stopFileServer(): void {
   server?.close()
   server = null
   serverPort = 0
+  serverToken = ''
+}
+
+function tokenMatches(given: string | null): boolean {
+  if (!given || !serverToken) return false
+  const a = Buffer.from(given)
+  const b = Buffer.from(serverToken)
+  return a.length === b.length && timingSafeEqual(a, b)
+}
+
+function hostIsOurs(host: string | undefined): boolean {
+  return host === `127.0.0.1:${serverPort}` || host === `localhost:${serverPort}`
+}
+
+function deny(res: ServerResponse, status: number, msg: string): void {
+  res.writeHead(status, { 'Content-Type': 'text/plain' })
+  res.end(msg)
 }
 
 function handleRequest(req: IncomingMessage, res: ServerResponse): void {
   try {
-    const url = new URL(req.url ?? '/', `http://127.0.0.1`)
+    if (req.method !== 'GET' && req.method !== 'HEAD') return deny(res, 405, 'Method not allowed')
+    if (!hostIsOurs(req.headers.host)) return deny(res, 403, 'Forbidden')
 
-    // ── /proxy — stream a remote URL (YouTube CDN) with Range support ──────────
-    if (url.pathname === '/proxy') {
-      const remoteUrl = decodeURIComponent(url.searchParams.get('url') ?? '')
-      if (!remoteUrl.startsWith('http')) { res.writeHead(400); res.end('Bad request'); return }
+    const url = new URL(req.url ?? '/', `http://127.0.0.1:${serverPort}`)
+    if (url.pathname !== '/file') return deny(res, 404, 'Not found')
+    if (!tokenMatches(url.searchParams.get('token'))) return deny(res, 403, 'Forbidden')
 
-      const reqFn = remoteUrl.startsWith('https://') ? httpsRequest : httpRequest
-      const forwardHeaders: Record<string, string> = { 'User-Agent': 'Mozilla/5.0' }
-      if (req.headers.range) forwardHeaders['Range'] = req.headers.range
-
-      const remoteReq = reqFn(remoteUrl, { headers: forwardHeaders }, (remoteRes) => {
-        const outHeaders: Record<string, string | number> = {
-          'Content-Type': (remoteRes.headers['content-type'] as string) || 'video/mp4',
-          'Accept-Ranges': 'bytes',
-          'Access-Control-Allow-Origin': '*'
-        }
-        if (remoteRes.headers['content-range']) outHeaders['Content-Range'] = remoteRes.headers['content-range'] as string
-        if (remoteRes.headers['content-length']) outHeaders['Content-Length'] = remoteRes.headers['content-length'] as string
-        res.writeHead(remoteRes.statusCode ?? 200, outHeaders)
-        remoteRes.pipe(res)
-      })
-      remoteReq.on('error', () => { res.writeHead(502); res.end('Proxy error') })
-      remoteReq.end()
-      return
-    }
-
-    const filePath = decodeURIComponent(url.searchParams.get('path') ?? '')
-
-    if (!filePath || !existsSync(filePath)) {
-      res.writeHead(404)
-      res.end('Not found')
-      return
-    }
+    const filePath = url.searchParams.get('path') ?? ''
+    if (!filePath || !isAbsolute(filePath) || filePath.includes('\0')) return deny(res, 400, 'Bad request')
 
     const ext = extname(filePath).toLowerCase()
-    const mimeType = MIME_TYPES[ext] ?? 'application/octet-stream'
-    const stats = statSync(filePath)
+    const mimeType = MIME_TYPES[ext]
+    if (!mimeType) return deny(res, 403, 'Forbidden')
+
+    let stats
+    try {
+      stats = statSync(filePath)
+    } catch {
+      return deny(res, 404, 'Not found')
+    }
+    if (!stats.isFile()) return deny(res, 404, 'Not found')
     const fileSize = stats.size
+
+    const baseHeaders = {
+      'Content-Type': mimeType,
+      'Accept-Ranges': 'bytes',
+      'X-Content-Type-Options': 'nosniff',
+      'Cache-Control': 'no-store'
+    }
 
     const range = req.headers.range
     if (range && mimeType.startsWith('video/')) {
-      // Handle range requests for video seeking
-      const parts = range.replace(/bytes=/, '').split('-')
-      const start = parseInt(parts[0], 10)
-      const end = parts[1] ? parseInt(parts[1], 10) : fileSize - 1
-      const chunkSize = end - start + 1
+      const m = /^bytes=(\d*)-(\d*)$/.exec(range.trim())
+      let start = m && m[1] ? parseInt(m[1], 10) : NaN
+      let end = m && m[2] ? parseInt(m[2], 10) : fileSize - 1
+      if (m && !m[1] && m[2]) {
+        // suffix range: last N bytes
+        start = Math.max(0, fileSize - parseInt(m[2], 10))
+        end = fileSize - 1
+      }
+      end = Math.min(end, fileSize - 1)
+      if (!m || Number.isNaN(start) || start > end || start >= fileSize) {
+        res.writeHead(416, { 'Content-Range': `bytes */${fileSize}` })
+        res.end()
+        return
+      }
 
       res.writeHead(206, {
+        ...baseHeaders,
         'Content-Range': `bytes ${start}-${end}/${fileSize}`,
-        'Accept-Ranges': 'bytes',
-        'Content-Length': chunkSize,
-        'Content-Type': mimeType,
-        'Access-Control-Allow-Origin': '*'
+        'Content-Length': end - start + 1
       })
-
+      if (req.method === 'HEAD') return void res.end()
       createReadStream(filePath, { start, end }).pipe(res)
     } else {
-      res.writeHead(200, {
-        'Content-Length': fileSize,
-        'Content-Type': mimeType,
-        'Accept-Ranges': 'bytes',
-        'Access-Control-Allow-Origin': '*'
-      })
+      res.writeHead(200, { ...baseHeaders, 'Content-Length': fileSize })
+      if (req.method === 'HEAD') return void res.end()
       createReadStream(filePath).pipe(res)
     }
-  } catch (err) {
-    res.writeHead(500)
-    res.end('Server error')
+  } catch {
+    if (!res.headersSent) deny(res, 500, 'Server error')
+    else res.destroy()
   }
 }
